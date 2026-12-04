@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+
+# The pre-launch HTML backup is a stale duplicate of the homepage and must not
+# be indexed. Delete the file before uploading if you prefer.
+Disallow: /index.backup-prelaunch-20261202.html
+
+# After the final domain is known and sitemap.xml has been edited, uncomment
+# the next line with the absolute URL, for example:
+# Sitemap: https://www.your-domain.com/sitemap.xml

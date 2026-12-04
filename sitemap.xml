@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Everyday Tools sitemap.
+
+  ACTION REQUIRED BEFORE SUBMITTING TO SEARCH ENGINES:
+  replace REPLACE-WITH-YOUR-DOMAIN with the real domain you deploy to
+  (for example https://everydaytools.com). No real domain was invented here,
+  and a sitemap pointing at a domain that does not serve this site will be
+  rejected by Google Search Console.
+
+  The site is a single page and every tool lives behind a #fragment, which
+  search engines do not index as separate URLs. That is why this sitemap has
+  one entry: adding #calculator, #emi-calculator and so on would be invalid.
+  If the site later moves to real per-tool URLs, add one <url> per page.
+-->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://REPLACE-WITH-YOUR-DOMAIN/</loc>
+    <changefreq>monthly</changefreq>
+    <priority>1.0</priority>
+  </url>
+</urlset>

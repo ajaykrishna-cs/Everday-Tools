@@ -1,0 +1,30 @@
+# Netlify and Cloudflare Pages headers. Deploy over HTTPS before enabling HSTS
+# at the provider level; its domain-wide, long-lived policy should be verified
+# against the production domain rather than tested on a local preview.
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none'; connect-src 'self' https://api.frankfurter.dev; script-src 'self' 'unsafe-inline' https://pagead2.googlesyndication.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net; media-src 'self' blob:; font-src 'self' data:; frame-src https://googleads.g.doubleclick.net https://pagead2.googlesyndication.com
+
+# The homepage and its metadata should be revalidated so a deploy is visible
+# immediately. Styles and scripts are versionless, so they get a short cache
+# rather than a long immutable one.
+/
+  Cache-Control: public, max-age=0, must-revalidate
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+/*.css
+  Cache-Control: public, max-age=3600
+/*.js
+  Cache-Control: public, max-age=3600
+/sitemap.xml
+  Content-Type: application/xml; charset=utf-8
+  Cache-Control: public, max-age=3600
+/robots.txt
+  Cache-Control: public, max-age=3600
+
+# A stale duplicate of the homepage that should never be indexed.
+/index.backup-prelaunch-20261202.html
+  X-Robots-Tag: noindex, nofollow
