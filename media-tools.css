@@ -35,6 +35,9 @@
 .media-slider .slider-before{position:relative}
 .media-slider .slider-after{position:absolute;left:0;top:0;clip-path:inset(0 50% 0 0)}
 .media-slider .slider-handle{position:absolute;top:0;bottom:0;left:50%;width:2px;background:#fff;box-shadow:0 0 0 1px rgba(28,27,24,.18);pointer-events:none}
+.media-slider .slider-tag{position:absolute;top:8px;padding:2px 7px;font-size:11px;font-weight:600;line-height:1.5;letter-spacing:.04em;color:#f6f4ef;background:rgba(28,27,24,.66);border-radius:2px;pointer-events:none}
+.media-slider .slider-tag-before{left:8px}
+.media-slider .slider-tag-after{right:8px}
 .media-slider input{position:absolute;left:10px;right:10px;bottom:10px;width:calc(100% - 20px);min-height:24px;accent-color:var(--accent)}
 .media-guide{position:absolute;pointer-events:none;border:1px dashed var(--accent)}
 .media-warning{font-size:12px;color:var(--warn);margin:0}

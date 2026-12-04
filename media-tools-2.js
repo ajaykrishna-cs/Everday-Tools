@@ -738,7 +738,7 @@
     },
     {
       id: 'cn', country: 'China', doc: 'Passport photo (online)', mm: null, px: [420, 560],
-      pxNote: 'Official online guide: image width 400–1,000 px at a 3:4 ratio. 420 × 560 is an in-range output, not an official single value.',
+      pxNote: 'Published Chinese application guidance allows 354 × 472 to 420 × 560 px at a 3:4 ratio; 420 × 560 is the upper bound used here.',
       background: 'White or light blue', hex: '#ffffff', backgroundNote: 'White or light blue.',
       face: 'The online guide gives framing guidance rather than a numeric head height.',
       source: 'https://s.nia.gov.cn/mps/bszy/qcwbzpzy/zpzy/202405/t20240528_1001.html',
@@ -1274,11 +1274,15 @@
       var frame = el('div', { 'class': 'media-slider' });
       var before = el('img', { 'class': 'slider-before', alt: beforeLabel.value || 'Before', src: images.before.src });
       var after = el('img', { 'class': 'slider-after', alt: afterLabel.value || 'After', src: images.after.src });
+      var beforeTag = el('span', { 'class': 'slider-tag slider-tag-before', text: beforeLabel.value || 'Before' });
+      var afterTag = el('span', { 'class': 'slider-tag slider-tag-after', text: afterLabel.value || 'After' });
       var handle = el('span', { 'class': 'slider-handle', 'aria-hidden': 'true' });
-      frame.append(before, after, handle, reveal);
+      frame.append(before, after, beforeTag, afterTag, handle, reveal);
       function sync() {
         var value = Math.max(0, Math.min(100, Number(reveal.value) || 0));
-        after.style.clipPath = 'inset(0 ' + (100 - value) + '% 0 0)';
+        // The left side of the divider shows the before image, the right side
+        // the after image, exactly as the export draws them.
+        after.style.clipPath = 'inset(0 0 0 ' + value + '%)';
         handle.style.left = value + '%';
       }
       reveal.addEventListener('input', sync);
@@ -1307,13 +1311,16 @@
 
     function load(slot, file) {
       checkImages([file], false);
-      if (files[slot]) { URL.revokeObjectURL(files[slot].url); }
+      var previous = files[slot];
       var url = URL.createObjectURL(file);
       loadImage(file).then(function (img) {
         images[slot] = img;
         files[slot] = { file: file, url: url };
         img.src = url;
         renderPreview();
+        // Revoke only once the new preview has replaced the old image, so the
+        // browser never loads a URL that has already been released.
+        if (previous && previous.url) { URL.revokeObjectURL(previous.url); }
         say(status, slot === 'before' ? 'Before image ready.' : 'After image ready.');
       }).catch(function (error) { say(status, error.message, true); });
     }

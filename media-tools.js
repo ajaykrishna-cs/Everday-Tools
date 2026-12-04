@@ -55,6 +55,10 @@
 
   function say(node, message, isError) {
     if (!node) { return; }
+    if (!node.hasAttribute('aria-live')) {
+      node.setAttribute('aria-live', 'polite');
+      node.setAttribute('role', 'status');
+    }
     node.textContent = message;
     node.classList.toggle('media-warning', Boolean(isError));
   }
@@ -197,7 +201,7 @@
   }
 
   function resultBox(section) {
-    var box = el('div', { 'class': 'media-result', hidden: '' });
+    var box = el('div', { 'class': 'media-result', hidden: '', 'aria-live': 'polite' });
     section.appendChild(box);
     return box;
   }
@@ -716,15 +720,10 @@
 
     var source = null;
     var sourceFile = null;
-    var outputUrl = '';
     var previewUrl = '';
-
-    function clearOutputUrl() { if (outputUrl) { URL.revokeObjectURL(outputUrl); outputUrl = ''; } }
-    function clearPreviewUrl() { if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = ''; } }
 
     function process() {
       if (!source || !sourceFile) { return; }
-      clearOutputUrl();
       var limit = maxEdge.getValue();
       var longest = Math.max(source.naturalWidth, source.naturalHeight);
       var ratio = Math.min(1, limit / longest);
@@ -732,7 +731,7 @@
       toBlob(canvas, format.value, Math.min(1, Math.max(0.4, quality.getValue() / 100))).then(function (blob) {
         var name = baseName(sourceFile.name) + '-compressed.' + extensionFor(format.value);
         var saved = sourceFile.size > 0 ? (100 - (blob.size / sourceFile.size) * 100) : 0;
-        clearPreviewUrl();
+        var previousPreview = previewUrl;
         previewUrl = URL.createObjectURL(blob);
         var preview = el('img', { 'class': 'media-preview', alt: 'Compressed preview', src: previewUrl });
         stage.replaceChildren(
@@ -746,6 +745,7 @@
           ])
         );
         offer(result, [{ blob: blob, name: name, label: 'Compressed photo', detail: fmtBytes(sourceFile.size) + ' → ' + fmtBytes(blob.size) }]);
+        if (previousPreview) { URL.revokeObjectURL(previousPreview); }
         say(status, 'Compressed locally to ' + fmtBytes(blob.size) + '.');
       }).catch(function (error) { say(status, error.message, true); });
     }
@@ -1000,23 +1000,26 @@
     var resultUrl = '';
 
     function showSourceUrl(file) {
-      if (sourceUrl) { URL.revokeObjectURL(sourceUrl); }
+      var previous = sourceUrl;
       sourceUrl = URL.createObjectURL(file);
-      return sourceUrl;
+      return { url: sourceUrl, previous: previous };
     }
 
-    function applyRatio() {
+    // Keep the ratio from whichever field the user is editing. Using
+    // document.activeElement here was wrong: editing the width reset the width
+    // from the old height instead of updating the height.
+    function applyRatioFrom(field) {
       if (!source || !lock.checked) { return; }
       var ratio = source.naturalWidth / source.naturalHeight;
-      if (document.activeElement === height) {
+      if (field === 'width') {
         height.value = Math.max(1, Math.round(Number(width.value) / ratio));
       } else {
         width.value = Math.max(1, Math.round(Number(height.value) * ratio));
       }
     }
 
-    width.addEventListener('input', applyRatio);
-    height.addEventListener('input', applyRatio);
+    width.addEventListener('input', function () { applyRatioFrom('width'); });
+    height.addEventListener('input', function () { applyRatioFrom('height'); });
 
     drop(section, 'resize-input', {
       label: 'Choose an image to resize',
@@ -1028,12 +1031,14 @@
             sourceFile = list[0];
             width.value = img.naturalWidth;
             height.value = img.naturalHeight;
+            var shown = showSourceUrl(list[0]);
             stage.replaceChildren(el('div', { 'class': 'media-preview-wrap' }, [
-              el('img', { 'class': 'media-preview', alt: 'Original preview', src: showSourceUrl(list[0]) })
+              el('img', { 'class': 'media-preview', alt: 'Original preview', src: shown.url })
             ]), facts([
               ['Original', img.naturalWidth + ' × ' + img.naturalHeight + ' · ' + fmtBytes(list[0].size)],
               ['Aspect', (img.naturalWidth / img.naturalHeight).toFixed(3)]
             ]));
+            if (shown.previous) { URL.revokeObjectURL(shown.previous); }
             result.hidden = true;
             say(status, 'Set a target size, then export.');
           }).catch(function (error) { say(status, error.message, true); });
@@ -1051,7 +1056,7 @@
       drawCoverOrContain(canvas, source, mode.value, format.value === 'image/png' ? null : '#ffffff');
       toBlob(canvas, format.value, Math.min(1, Math.max(0.4, quality.getValue() / 100))).then(function (blob) {
         var name = baseName(sourceFile.name) + '-' + targetWidth + 'x' + targetHeight + '.' + extensionFor(format.value);
-        if (resultUrl) { URL.revokeObjectURL(resultUrl); }
+        var previousResult = resultUrl;
         resultUrl = URL.createObjectURL(blob);
         stage.replaceChildren(
           el('div', { 'class': 'media-preview-wrap' }, [el('img', { 'class': 'media-preview', alt: 'Resized preview', src: resultUrl })]),
@@ -1063,6 +1068,7 @@
           ])
         );
         offer(result, [{ blob: blob, name: name, label: 'Resized image', detail: canvas.width + ' × ' + canvas.height + ' · ' + fmtBytes(blob.size) }]);
+        if (previousResult) { URL.revokeObjectURL(previousResult); }
         say(status, 'Exported at ' + canvas.width + ' × ' + canvas.height + '.');
       }).catch(function (error) { say(status, error.message, true); });
     });
@@ -1109,13 +1115,14 @@
               var tags = segment.tags.map(function (tag) { return tag.name + ': ' + tag.value; }).join(' · ');
               return ['• ' + segment.name, fmtBytes(segment.size) + (tags ? ' — ' + tags : '')];
             });
-            if (previewUrl) { URL.revokeObjectURL(previewUrl); }
+            var previousPreview = previewUrl;
             previewUrl = URL.createObjectURL(sourceFile);
             listing.replaceChildren(
               el('div', { 'class': 'media-preview-wrap' }, [el('img', { 'class': 'media-preview', alt: 'Original preview', src: previewUrl })]),
               el('h2', { text: 'Blocks found (' + blocks.length + ')' }),
               blocks.length ? facts(rows) : el('p', { 'class': 'media-note', text: 'No JPEG EXIF, XMP, ICC or comment blocks were found in this file. A re-encode still drops any unknown ancillary data.' })
             );
+            if (previousPreview) { URL.revokeObjectURL(previousPreview); }
             say(status, blocks.length ? 'Found ' + blocks.length + ' metadata block' + (blocks.length === 1 ? '' : 's') + '.' : 'No removable JPEG blocks were found.');
           }).catch(function (error) { say(status, error.message, true); });
         } catch (error) { say(status, error.message, true); }
