@@ -24,6 +24,8 @@
   var numberInput = ui.numberInput;
   var colorInput = ui.colorInput;
   var sliderPair = ui.sliderPair;
+  var withDpi = ui.withDpi;
+  var canvasFits = ui.canvasFits;
 
   // Canvas 2D filters are the only way to blur pixels inside a canvas. Where
   // they are missing, a blur region must never be exported unmodified, so it
@@ -827,17 +829,57 @@
 
   function idPhotoMaker(root) {
     var section = toolView('id-photo-maker', 'Passport / ID Photo Maker',
-      'Crop a photo to verified country sizes, replace the background behind it, export several sizes, a ZIP, and printable A4 or 4 × 6 in sheets.');
+      'Crop a photo to a verified country size or your own dimensions, choose the DPI, export JPEG, PNG or WebP, and print sheets at exact physical size.');
     root.appendChild(section);
+
+    var MIN_DPI = 50;
+    var MAX_DPI = 1200;
+    var MAX_SIDE = 8000;
+    var MAX_PIXELS = 40e6;
+    var MM_PER_INCH = 25.4;
+    var UNIT_MM = { mm: 1, cm: 10, 'in': 25.4 };
+    var UNIT_STEP = { mm: 0.1, cm: 0.1, 'in': 0.001, px: 1 };
+    var UNIT_LIMIT = { mm: 300, cm: 30, 'in': 12, px: MAX_SIDE };
+    var PAPER_MM = { a4: [210, 297], a5: [148, 210], letter: [215.9, 279.4] };
+    var SHEET_DPI = 300;
 
     var workspace = el('div', { 'class': 'media-workspace' });
     var side = el('div', { 'class': 'media-controls' });
-    var status = el('p', { 'class': 'media-status', text: 'Choose a photo and a country preset to start.' });
+    var status = el('p', { 'class': 'media-status', text: 'Choose a portrait photo, then pick a size.' });
 
+    function safeUrl(value) {
+      return /^https?:\/\//i.test(String(value || '')) ? String(value) : '#';
+    }
+
+    function clamp(value, min, max) {
+      return Math.min(max, Math.max(min, value));
+    }
+
+    function fmtMm(value) {
+      var rounded = Math.round(Number(value) * 10) / 10;
+      return String(rounded);
+    }
+
+    /* ---- Sizing mode -------------------------------------------------- */
+    var modeGroup = el('div', { 'class': 'media-modes', role: 'radiogroup', 'aria-label': 'Sizing mode' });
+    function modeOption(value, labelText) {
+      var label = el('label');
+      var input = el('input', { type: 'radio', name: 'id-mode', value: value });
+      label.append(input, el('span', { text: labelText }));
+      modeGroup.appendChild(label);
+      return input;
+    }
+    var modePreset = modeOption('preset', 'Country presets');
+    var modeCustom = modeOption('custom', 'Custom size');
+    modePreset.checked = true;
+    var modeHint = el('p', { 'class': 'media-note', text: 'Official sizes with a cited source. Matching a size is never a guarantee of acceptance.' });
+
+    /* ---- Country presets (unchanged, verified data) ------------------- */
+    var presetPanel = el('div', { 'class': 'media-panel' });
     var options = [];
-    PRESETS.forEach(function (preset) {
-      var label = preset.country + ' — ' + preset.doc + (preset.mm ? ' · ' + preset.mm[0] + ' × ' + preset.mm[1] + ' mm' : ' · size not published');
-      options.push([preset.id, label, Boolean(preset.missing || (!preset.mm && !preset.px))]);
+    PRESETS.forEach(function (entry) {
+      var label = entry.country + ' — ' + entry.doc + (entry.mm ? ' · ' + entry.mm[0] + ' × ' + entry.mm[1] + ' mm' : ' · size not published');
+      options.push([entry.id, label, Boolean(entry.missing || (!entry.mm && !entry.px))]);
     });
     var country = el('select', { id: 'id-preset' });
     options.forEach(function (entry) {
@@ -845,8 +887,48 @@
       if (entry[2]) { option.disabled = true; option.text = entry[1] + ' — no preset'; }
       country.appendChild(option);
     });
-
     var presetFacts = el('div', {});
+    presetPanel.append(field('Country and document', country), presetFacts);
+
+    /* ---- Custom size -------------------------------------------------- */
+    var customPanel = el('div', { 'class': 'media-panel', hidden: '' });
+    var unit = select('id-unit', [['mm', 'Millimetres (mm)'], ['cm', 'Centimetres (cm)'], ['in', 'Inches (in)'], ['px', 'Pixels (px)']], 'mm');
+    var widthInput = numberInput('id-width', 35, 2, 300, 0.1);
+    var heightInput = numberInput('id-height', 45, 2, 300, 0.1);
+    widthInput.setAttribute('aria-label', 'Photo width in millimetres');
+    heightInput.setAttribute('aria-label', 'Photo height in millimetres');
+    var lockToggle = el('input', { id: 'id-lock', type: 'checkbox' });
+    lockToggle.checked = true;
+    var ratioNote = el('p', { 'class': 'media-note', text: 'Ratio locked.' });
+    var dpiSelect = select('id-dpi', [
+      ['300', '300 DPI (print standard)'], ['600', '600 DPI'], ['150', '150 DPI'],
+      ['72', '72 DPI (screen)'], ['custom', 'Custom DPI']
+    ], '300');
+    var customDpiInput = numberInput('id-custom-dpi', 300, MIN_DPI, MAX_DPI, 1);
+    var customDpiField = field('Custom DPI', customDpiInput, 'Between ' + MIN_DPI + ' and ' + MAX_DPI + ' DPI.');
+    customDpiField.hidden = true;
+    var fitSelect = select('id-fit', [
+      ['crop', 'Crop to fill (recommended)'],
+      ['contain', 'Fit inside (background fills the gaps)'],
+      ['stretch', 'Stretch to exact size']
+    ]);
+    var fitWarning = el('p', { 'class': 'media-warning', text: 'Stretching changes the face proportions; most passport authorities reject a distorted photo.', hidden: '' });
+    var customError = el('p', { 'class': 'media-warning', hidden: '' });
+    var customFacts = el('div', {});
+    customPanel.append(
+      el('div', { 'class': 'media-grid' }, [field('Width', widthInput), field('Height', heightInput)]),
+      field('Unit', unit, 'Changing the unit keeps the intended physical size; pixels follow the DPI.'),
+      field('Lock aspect ratio', lockToggle),
+      ratioNote,
+      field('Print resolution', dpiSelect, 'Converts millimetres, centimetres and inches into pixels.'),
+      customDpiField,
+      field('Fit the photo', fitSelect, 'Crop fills the frame without distortion. Fit shows the whole photo. Stretch can distort it.'),
+      fitWarning,
+      customError,
+      customFacts
+    );
+
+    /* ---- Shared crop, output and sheet controls ------------------------ */
     var zoom = sliderPair('Zoom (%)', 50, 400, 5, 100);
     var background = colorInput('id-background', '#ffffff');
     var useBackground = el('input', { id: 'id-use-background', type: 'checkbox' });
@@ -854,120 +936,236 @@
     var replaceBackground = el('input', { id: 'id-replace-bg', type: 'checkbox' });
     var keyColour = colorInput('id-key-colour', '#ffffff');
     var keyTolerance = sliderPair('Colour tolerance', 0, 150, 5, 45);
+    var rotateLeft = el('button', { type: 'button', 'class': 'secondary', text: 'Rotate 90° left' });
+    var rotateRight = el('button', { type: 'button', 'class': 'secondary', text: 'Rotate 90° right' });
+    var resetCrop = el('button', { type: 'button', 'class': 'secondary', text: 'Reset crop' });
+    var formatSelect = select('id-format', [['image/jpeg', 'JPEG'], ['image/png', 'PNG (lossless)'], ['image/webp', 'WebP']]);
+    var quality = sliderPair('Quality (%)', 50, 100, 1, 92);
+    var qualityNote = el('p', { 'class': 'media-note', text: 'JPEG and WebP use this quality; PNG is lossless.' });
     var addButton = el('button', { type: 'button', text: 'Add this size to the export' });
     var zipButton = el('button', { type: 'button', 'class': 'secondary', text: 'Download all as ZIP' });
-    var sheetKind = select('id-sheet', [['a4', 'A4 sheet (210 × 297 mm)'], ['4x6', '4 × 6 in sheet (152.4 × 101.6 mm)']]);
-    var sheetCopies = numberInput('id-copies', 4, 1, 24, 1);
-    var sheetFormat = select('id-sheet-format', [['pdf', 'PDF sheet'], ['png', 'PNG sheet']]);
-    var sheetButton = el('button', { type: 'button', text: 'Create printable sheet' });
+
+    var webpSupported = false;
+    try {
+      var probe = document.createElement('canvas');
+      webpSupported = probe.toDataURL('image/webp').indexOf('data:image/webp') === 0;
+    } catch (error) { webpSupported = false; }
+    if (!webpSupported) {
+      var webpOption = formatSelect.querySelector('option[value="image/webp"]');
+      if (webpOption) { webpOption.disabled = true; webpOption.text = 'WebP (not supported by this browser)'; }
+    }
+
+    var sheetPaper = select('id-sheet-paper', [
+      ['a4', 'A4 (210 × 297 mm)'], ['a5', 'A5 (148 × 210 mm)'],
+      ['letter', 'Letter (8.5 × 11 in)'], ['custom', 'Custom paper']
+    ], 'a4');
+    var paperW = numberInput('id-paper-w', 100, 50, 420, 1);
+    var paperH = numberInput('id-paper-h', 150, 50, 420, 1);
+    var customPaperFields = el('div', { 'class': 'media-grid' },
+      [field('Paper width (mm)', paperW), field('Paper height (mm)', paperH)]);
+    customPaperFields.hidden = true;
+    var sheetOrientation = select('id-sheet-orientation', [['portrait', 'Portrait'], ['landscape', 'Landscape']], 'portrait');
+    var sheetMargin = numberInput('id-sheet-margin', 8, 0, 30, 1);
+    var sheetGapX = numberInput('id-sheet-gap-x', 3, 0, 30, 1);
+    var sheetGapY = numberInput('id-sheet-gap-y', 3, 0, 30, 1);
+    var sheetCopies = numberInput('id-sheet-copies', 6, 1, 60, 1);
+    var sheetButton = el('button', { type: 'button', text: 'Create printable PDF sheet' });
 
     side.append(
-      field('Country and document', country),
-      presetFacts,
+      modeGroup,
+      modeHint,
+      presetPanel,
+      customPanel,
+      el('h2', { 'class': 'media-subhead', text: 'Crop and background' }),
       zoom,
+      el('div', { 'class': 'media-toolbar' }, [rotateLeft, rotateRight, resetCrop]),
       el('div', { 'class': 'media-grid' }, [
         field('Background fill', background),
         field('Use this background', useBackground, 'Fills the gaps behind the crop.')
       ]),
       field('Replace a plain background', replaceBackground, 'Colour-key replacement for uniform studio backgrounds. It is not an AI cut-out and will not isolate a busy scene.'),
-      el('div', { 'class': 'media-grid' }, [
-        field('Colour to replace', keyColour),
-        keyTolerance
-      ]),
+      el('div', { 'class': 'media-grid' }, [field('Colour to replace', keyColour), keyTolerance]),
+      el('h2', { 'class': 'media-subhead', text: 'Output' }),
+      el('div', { 'class': 'media-grid' }, [field('Format', formatSelect), quality]),
+      qualityNote,
+      el('p', { 'class': 'media-note', text: 'Print size is only a hint: JPEG and PNG exports carry the DPI in their file header, but some print applications ignore it. Set the physical size and DPI manually in the print dialog when it matters.' }),
       el('div', { 'class': 'media-toolbar' }, [addButton, zipButton]),
-      field('Printable sheet', sheetKind),
-      el('div', { 'class': 'media-grid' }, [
-        field('Copies on the sheet', sheetCopies),
-        field('Sheet format', sheetFormat)
+      status,
+      el('h2', { 'class': 'media-subhead', text: 'Printable sheet' }),
+      field('Paper', sheetPaper, 'The photo is always placed at its exact physical size; copies are limited, never scaled, to make them fit.'),
+      customPaperFields,
+      field('Orientation', sheetOrientation),
+      el('div', { 'class': 'media-grid media-grid--three' }, [
+        field('Margin (mm)', sheetMargin),
+        field('Spacing across (mm)', sheetGapX),
+        field('Spacing down (mm)', sheetGapY)
       ]),
-      el('div', { 'class': 'media-toolbar' }, [sheetButton]),
-      status
+      field('Copies', sheetCopies),
+      el('div', { 'class': 'media-toolbar' }, [sheetButton])
     );
 
     var stage = el('div', { 'class': 'media-sheet' });
     var exportList = el('ol', { 'class': 'media-list', 'aria-label': 'Photos ready to download' });
+    var sheetInfo = el('p', { 'class': 'media-note', text: 'The printable sheet preview appears here once a photo is loaded.' });
+    var sheetPreview = el('div', { 'class': 'media-sheet-preview' });
     var stageWrap = el('div', {}, [
-      el('p', { 'class': 'media-stage-label', text: 'Drag the photo to position the face inside the frame.' }),
+      el('p', { 'class': 'media-stage-label', text: 'Drag the photo to position it inside the frame. The frame is the exported image, edge to edge.' }),
       stage,
       el('h2', { text: 'Photos ready' }),
       exportList,
-      el('p', { 'class': 'media-note', text: 'Matching a preset does not guarantee government acceptance. Lighting, shadows, expression and background rules still apply; follow your authority’s guidance.' })
+      el('p', { 'class': 'media-note', text: 'Matching a size does not guarantee government acceptance. Lighting, shadows, expression and background rules still apply; follow your authority’s guidance.' }),
+      el('h2', { text: 'Printable sheet preview' }),
+      sheetInfo,
+      sheetPreview
     ]);
     workspace.append(side, stageWrap);
     section.appendChild(workspace);
     var result = resultBox(section);
 
+    /* ---- State -------------------------------------------------------- */
     var image = null;
-    var imageFile = null;
     var photos = [];
     var cropCanvas = null;
     var cropContext = null;
     var pan = { x: 0, y: 0 };
-    var dragState = null;
+    var rotation = 0;
+    var busy = false;
+    var sheetTimer = 0;
+    var seededCustom = false;
+    var state = {
+      mode: 'preset', unit: 'mm', widthMm: 35, heightMm: 45, dpi: 300, ratio: 35 / 45, locked: true,
+      fit: 'crop', format: 'image/jpeg', quality: 0.92
+    };
 
     function preset() {
       for (var i = 0; i < PRESETS.length; i += 1) { if (PRESETS[i].id === country.value) { return PRESETS[i]; } }
       return PRESETS[0];
     }
 
-    function aspect() {
+    function mmToPx300(mm) { return Math.round((mm * 300) / MM_PER_INCH); }
+
+    function presetTarget() {
+      var current = preset();
+      if (!current.mm && !current.px) {
+        return { ok: false, message: 'This authority does not publish dimensions, so no size can be applied. Follow their instructions or use Custom size.' };
+      }
+      var pxW = current.px ? current.px[0] : mmToPx300(current.mm[0]);
+      var pxH = current.px ? current.px[1] : mmToPx300(current.mm[1]);
+      return {
+        ok: true, pxW: pxW, pxH: pxH,
+        mmW: current.mm ? current.mm[0] : null,
+        mmH: current.mm ? current.mm[1] : null,
+        dpi: current.mm ? pxW / (current.mm[0] / MM_PER_INCH) : 0,
+        preset: current
+      };
+    }
+
+    function customTarget() {
+      if (!isFinite(state.dpi) || state.dpi < MIN_DPI || state.dpi > MAX_DPI) {
+        return { ok: false, message: 'Choose a DPI between ' + MIN_DPI + ' and ' + MAX_DPI + '.' };
+      }
+      var mmW = state.widthMm;
+      var mmH = state.heightMm;
+      if (!(mmW > 0) || !(mmH > 0)) {
+        return { ok: false, message: 'Enter a width and a height greater than zero.' };
+      }
+      if (mmW < 2 || mmH < 2) {
+        return { ok: false, message: 'Both sides must be at least 2 mm (about 0.08 in).' };
+      }
+      if (mmW > 300 || mmH > 300) {
+        return { ok: false, message: 'Each side must be 300 mm or less, so the result can still be printed and handled safely.' };
+      }
+      var ratio = mmW / mmH;
+      if (ratio < 0.2 || ratio > 5) {
+        return { ok: false, message: 'That aspect ratio is too extreme. Keep the longer side at most five times the shorter side.' };
+      }
+      var pxW = Math.max(1, Math.round((mmW / MM_PER_INCH) * state.dpi));
+      var pxH = Math.max(1, Math.round((mmH / MM_PER_INCH) * state.dpi));
+      if (pxW < 16 || pxH < 16) {
+        return { ok: false, message: 'At ' + Math.round(state.dpi) + ' DPI that size is only ' + pxW + ' × ' + pxH + ' px, which is too small to crop reliably.' };
+      }
+      if (pxW > MAX_SIDE || pxH > MAX_SIDE || pxW * pxH > MAX_PIXELS) {
+        return {
+          ok: false,
+          message: 'That size needs ' + pxW + ' × ' + pxH + ' px, beyond the ' + MAX_SIDE + ' px / 40 MP browser canvas limit. Lower the DPI or the dimensions.'
+        };
+      }
+      return { ok: true, pxW: pxW, pxH: pxH, mmW: mmW, mmH: mmH, dpi: state.dpi, custom: true };
+    }
+
+    function activeTarget() {
+      return state.mode === 'custom' ? customTarget() : presetTarget();
+    }
+
+    function currentAspect() {
+      var target = activeTarget();
+      if (target.ok) { return target.pxW / target.pxH; }
       var current = preset();
       if (current.px) { return current.px[0] / current.px[1]; }
       if (current.mm) { return current.mm[0] / current.mm[1]; }
       return 3 / 4;
     }
 
+    /* ---- Crop geometry ------------------------------------------------ */
     function frameSize() {
+      var size = cropCanvas ? cropCanvas.width : 560;
       var box = 0.82;
-      var width = cropCanvas.width * box;
-      var height = width / aspect();
-      if (height > cropCanvas.height * box) {
-        height = cropCanvas.height * box;
-        width = height * aspect();
+      var width = size * box;
+      var height = width / currentAspect();
+      if (height > size * box) {
+        height = size * box;
+        width = height * currentAspect();
       }
-      return { x: (cropCanvas.width - width) / 2, y: (cropCanvas.height - height) / 2, w: width, h: height };
+      return { x: (size - width) / 2, y: (size - height) / 2, w: width, h: height };
     }
 
-    function scaleFactor() {
-      var frame = frameSize();
+    function sceneScale() {
       if (!image) { return 1; }
-      return Math.max(frame.w / image.naturalWidth, frame.h / image.naturalHeight) * (zoom.getValue() / 100);
+      var frame = frameSize();
+      var swapped = rotation % 180 !== 0;
+      var sourceWidth = swapped ? image.naturalHeight : image.naturalWidth;
+      var sourceHeight = swapped ? image.naturalWidth : image.naturalHeight;
+      var zoomFactor = zoom.getValue() / 100;
+      if (state.mode === 'custom' && state.fit === 'contain') {
+        return Math.min(frame.w / sourceWidth, frame.h / sourceHeight) * zoomFactor;
+      }
+      if (state.mode === 'custom' && state.fit === 'stretch') { return 1; }
+      return Math.max(frame.w / sourceWidth, frame.h / sourceHeight) * zoomFactor;
     }
 
-    function drawPresetFacts() {
-      var current = preset();
-      var rows = [
-        ['Country', current.country],
-        ['Document', current.doc]
-      ];
-      if (current.mm) { rows.push(['Physical size', current.mm[0] + ' × ' + current.mm[1] + ' mm · ' + (current.mm[0] / current.mm[1]).toFixed(3) + ' ratio']); }
-      if (current.px) { rows.push(['Output pixels', current.px[0] + ' × ' + current.px[1] + ' px']); }
-      if (current.pxNote) { rows.push(['Pixel note', current.pxNote]); }
-      rows.push(['Background', current.background]);
-      if (current.backgroundNote) { rows.push(['Background rule', current.backgroundNote]); }
-      rows.push(['Face guidance', current.face]);
-      if (current.note) { rows.push(['Important', current.note]); }
-      rows.push(['Verified', current.verified]);
-
-      var list = facts(rows);
-      var source = el('p', { 'class': 'media-source', html: 'Source: <a href="' + current.source + '" rel="noopener noreferrer" target="_blank">' + current.sourceLabel + '</a>' });
-      presetFacts.replaceChildren(list, source);
-      var usable = Boolean(current.mm || current.px);
-      addButton.disabled = !usable;
-      sheetButton.disabled = !current.mm;
-      zipButton.disabled = !photos.length;
-      if (!usable) { say(status, 'This authority does not publish dimensions, so no preset is applied. Follow their instructions.', true); }
+    // The preview and the export share this painter, so the exported pixels are
+    // exactly the framed pixels: same pan, zoom, rotation, fit mode and origin.
+    function paintScene(context, frame, scale, originX, originY) {
+      if (!image) { return; }
+      var stretch = state.mode === 'custom' && state.fit === 'stretch';
+      var centerX = frame.x + frame.w / 2 + pan.x;
+      var centerY = frame.y + frame.h / 2 + pan.y;
+      context.save();
+      context.translate(originX + (centerX - frame.x) * scale, originY + (centerY - frame.y) * scale);
+      if (stretch) {
+        context.drawImage(image, (-frame.w * scale) / 2, (-frame.h * scale) / 2, frame.w * scale, frame.h * scale);
+      } else {
+        context.rotate((rotation * Math.PI) / 180);
+        var width = image.naturalWidth * sceneScale() * scale;
+        var height = image.naturalHeight * sceneScale() * scale;
+        context.drawImage(image, -width / 2, -height / 2, width, height);
+      }
+      context.restore();
     }
 
     function drawCrop() {
       if (!cropContext) { return; }
       var frame = frameSize();
-      var scale = scaleFactor();
       cropContext.clearRect(0, 0, cropCanvas.width, cropCanvas.height);
       if (image) {
-        var width = image.naturalWidth * scale;
-        var height = image.naturalHeight * scale;
-        cropContext.drawImage(image, frame.x + frame.w / 2 - width / 2 + pan.x, frame.y + frame.h / 2 - height / 2 + pan.y, width, height);
+        cropContext.fillStyle = useBackground.checked ? background.value : '#ffffff';
+        cropContext.fillRect(frame.x, frame.y, frame.w, frame.h);
+        cropContext.save();
+        cropContext.beginPath();
+        cropContext.rect(frame.x, frame.y, frame.w, frame.h);
+        cropContext.clip();
+        paintScene(cropContext, frame, 1, frame.x, frame.y);
+        cropContext.restore();
       }
       cropContext.save();
       cropContext.fillStyle = 'rgba(28,27,24,.55)';
@@ -989,34 +1187,34 @@
       cropContext.restore();
     }
 
-    function buildPhoto() {
-      var current = preset();
-      var width = current.px ? current.px[0] : mmToPx(current.mm[0]);
-      var height = current.px ? current.px[1] : mmToPx(current.mm[1]);
-      var frame = frameSize();
-      var scale = scaleFactor();
-      var sourceX = (frame.x - (frame.x + frame.w / 2 - (image.naturalWidth * scale) / 2 + pan.x)) / scale;
-      var sourceY = (frame.y - (frame.y + frame.h / 2 - (image.naturalHeight * scale) / 2 + pan.y)) / scale;
-      var canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      var context = canvas.getContext('2d', { willReadFrequently: true });
-      if (useBackground.checked) {
-        context.fillStyle = background.value;
-        context.fillRect(0, 0, width, height);
+    function buildCanvas(target) {
+      if (!image) { throw new Error('Choose a photo first.'); }
+      if (!canvasFits(target.pxW, target.pxH)) {
+        throw new Error('The output is too large for a browser canvas. Use at most ' + MAX_SIDE + ' px per side.');
       }
-      context.drawImage(image, sourceX, sourceY, frame.w / scale, frame.h / scale, 0, 0, width, height);
+      var canvas = document.createElement('canvas');
+      canvas.width = target.pxW;
+      canvas.height = target.pxH;
+      var context = canvas.getContext('2d', { willReadFrequently: replaceBackground.checked });
+      var frame = frameSize();
+      var scale = target.pxW / frame.w;
+      var opaque = state.format !== 'image/png';
+      if (useBackground.checked || opaque) {
+        context.fillStyle = useBackground.checked ? background.value : '#ffffff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      paintScene(context, frame, scale, 0, 0);
       if (replaceBackground.checked) {
-        var frameData = context.getImageData(0, 0, width, height);
+        var frameData = context.getImageData(0, 0, canvas.width, canvas.height);
         var pixels = frameData.data;
-        var target = hexToRgb(keyColour.value);
+        var targetColour = hexToRgb(keyColour.value);
         var fill = hexToRgb(background.value);
         var tolerance = keyTolerance.getValue();
         var limit = tolerance * tolerance;
         for (var pixel = 0; pixel < pixels.length; pixel += 4) {
-          var dr = pixels[pixel] - target.r;
-          var dg = pixels[pixel + 1] - target.g;
-          var db = pixels[pixel + 2] - target.b;
+          var dr = pixels[pixel] - targetColour.r;
+          var dg = pixels[pixel + 1] - targetColour.g;
+          var db = pixels[pixel + 2] - targetColour.b;
           if (dr * dr + dg * dg + db * db <= limit) {
             pixels[pixel] = fill.r;
             pixels[pixel + 1] = fill.g;
@@ -1025,140 +1223,447 @@
         }
         context.putImageData(frameData, 0, 0);
       }
-      return { canvas: canvas, preset: current, width: width, height: height };
+      return canvas;
     }
 
+    function buildPhoto(target) {
+      var canvas = buildCanvas(target);
+      var qualityValue = state.format === 'image/png' ? undefined : state.quality;
+      return toBlob(canvas, state.format, qualityValue).then(function (blob) {
+        return withDpi(blob, state.format, target.mmW ? target.dpi : 0).then(function (result) {
+          return { canvas: canvas, blob: result.blob, dpiEmbedded: result.embedded, target: target };
+        });
+      });
+    }
+
+    function extensionFor(type) {
+      if (type === 'image/png') { return 'png'; }
+      if (type === 'image/webp') { return 'webp'; }
+      return 'jpg';
+    }
+
+    function exportName(target) {
+      var extension = extensionFor(state.format);
+      if (target.custom) {
+        return 'custom-' + fmtMm(target.mmW) + 'x' + fmtMm(target.mmH) + 'mm-' + Math.round(target.dpi) + 'dpi.' + extension;
+      }
+      var current = target.preset;
+      var size = current.mm ? current.mm.join('x') + 'mm' : current.px.join('x') + 'px';
+      return current.country.toLowerCase().replace(/[^a-z]+/g, '-') + '-' + size + '.' + extension;
+    }
+
+    function resolutionWarning(target) {
+      if (!image || !cropCanvas || !target.ok) { return ''; }
+      if (state.mode === 'custom' && state.fit === 'stretch') { return ''; }
+      var frame = frameSize();
+      var swapped = rotation % 180 !== 0;
+      var sourceWidth = swapped ? image.naturalHeight : image.naturalWidth;
+      var available = Math.min(sourceWidth, frame.w / sceneScale());
+      if (target.pxW <= available * 1.02) { return ''; }
+      var factor = target.pxW / available;
+      return 'The source photo provides about ' + Math.round(available) + ' px across this crop, but the output is ' +
+        target.pxW + ' px wide (' + (factor > 1.5 ? 'clear upscaling' : 'slight upscaling') + '), so it may look soft when printed.';
+    }
+
+    /* ---- Preset facts ------------------------------------------------- */
+    function drawPresetFacts() {
+      var current = preset();
+      var target = presetTarget();
+      var rows = [
+        ['Country', current.country],
+        ['Document', current.doc]
+      ];
+      if (current.mm) {
+        rows.push(['Physical size', current.mm[0] + ' × ' + current.mm[1] + ' mm · ' + (current.mm[0] / current.mm[1]).toFixed(3) + ' ratio']);
+      }
+      if (current.px) { rows.push(['Output pixels', current.px[0] + ' × ' + current.px[1] + ' px']); }
+      if (current.pxNote) { rows.push(['Pixel note', current.pxNote]); }
+      if (current.mm && current.px) {
+        rows.push(['Print resolution', Math.round(current.px[0] / (current.mm[0] / MM_PER_INCH)) + ' DPI at this pixel count']);
+      }
+      rows.push(['Background', current.background]);
+      if (current.backgroundNote) { rows.push(['Background rule', current.backgroundNote]); }
+      rows.push(['Face guidance', current.face]);
+      if (current.note) { rows.push(['Important', current.note]); }
+      rows.push(['Verified', current.verified]);
+
+      var list = facts(rows);
+      var source = el('p', { 'class': 'media-source' });
+      source.append(document.createTextNode('Source: '));
+      source.appendChild(el('a', {
+        href: safeUrl(current.source), target: '_blank', rel: 'noopener noreferrer', text: current.sourceLabel
+      }));
+      presetFacts.replaceChildren(list, source);
+      if (!target.ok) { say(status, target.message, true); }
+      updateButtons();
+      scheduleSheetPreview();
+    }
+
+    /* ---- Custom facts and validation ---------------------------------- */
+    function updateButtons() {
+      var target = activeTarget();
+      addButton.disabled = busy || !image || !target.ok;
+      zipButton.disabled = busy || !photos.length;
+      sheetButton.disabled = busy || !image || !target.ok || !target.mmW;
+    }
+
+    function drawCustomFacts() {
+      if (state.mode !== 'custom') { return; }
+      var target = customTarget();
+      customError.hidden = true;
+      if (!target.ok) {
+        customError.textContent = target.message;
+        customError.hidden = false;
+        customFacts.replaceChildren();
+        updateButtons();
+        drawCrop();
+        return;
+      }
+      var rows = [
+        ['Output pixels', target.pxW + ' × ' + target.pxH + ' px'],
+        ['Physical size', fmtMm(target.mmW) + ' × ' + fmtMm(target.mmH) + ' mm · ' +
+          (target.mmW / MM_PER_INCH).toFixed(2) + ' × ' + (target.mmH / MM_PER_INCH).toFixed(2) + ' in'],
+        ['Print resolution', Math.round(target.dpi) + ' DPI'],
+        ['Aspect ratio', (target.pxW / target.pxH).toFixed(3) + ' : 1'],
+        ['Format', state.format === 'image/png' ? 'PNG (lossless)' : state.format === 'image/webp' ? 'WebP' : 'JPEG'],
+        ['Status', 'Custom size — not an official passport specification']
+      ];
+      if (image) {
+        rows.push(['Source resolution', resolutionWarning(target) || 'Enough pixels for this crop']);
+      }
+      customFacts.replaceChildren(facts(rows));
+      updateButtons();
+      drawCrop();
+      scheduleSheetPreview();
+    }
+
+    /* ---- Custom inputs ------------------------------------------------ */
+    function displayValue(mm) {
+      if (state.unit === 'px') { return String(Math.max(1, Math.round((mm / MM_PER_INCH) * state.dpi))); }
+      var value = state.unit === 'in' ? mm / MM_PER_INCH : mm / UNIT_MM[state.unit];
+      var decimals = state.unit === 'mm' ? 1 : state.unit === 'cm' ? 2 : 3;
+      return String(Number(value.toFixed(decimals)));
+    }
+
+    function syncInputs() {
+      widthInput.value = displayValue(state.widthMm);
+      heightInput.value = displayValue(state.heightMm);
+      var step = UNIT_STEP[state.unit];
+      var limit = UNIT_LIMIT[state.unit];
+      [widthInput, heightInput].forEach(function (input) {
+        input.step = step;
+        input.max = limit;
+        input.setAttribute('aria-label', 'Photo ' + (input === widthInput ? 'width' : 'height') + ' in ' + state.unit);
+      });
+      ratioNote.textContent = state.locked
+        ? 'Ratio locked at ' + state.ratio.toFixed(3) + ' : 1 (width : height).'
+        : 'Width and height are independent. Turning the lock on keeps the current ratio.';
+    }
+
+    function readInputs(source) {
+      var width = Number(widthInput.value);
+      var height = Number(heightInput.value);
+      var mmW = state.unit === 'px' ? (width / state.dpi) * MM_PER_INCH : width * UNIT_MM[state.unit];
+      var mmH = state.unit === 'px' ? (height / state.dpi) * MM_PER_INCH : height * UNIT_MM[state.unit];
+      if (state.locked && isFinite(mmW) && isFinite(mmH) && mmH > 0) {
+        if (source === 'width') {
+          mmH = mmW / state.ratio;
+          heightInput.value = displayValue(mmH);
+        } else if (source === 'height') {
+          mmW = mmH * state.ratio;
+          widthInput.value = displayValue(mmW);
+        }
+      } else if (isFinite(mmW) && isFinite(mmH) && mmH > 0) {
+        state.ratio = mmW / mmH;
+      }
+      state.widthMm = mmW;
+      state.heightMm = mmH;
+    }
+
+    function applyDpi(next) {
+      var previous = state.dpi;
+      if (state.unit === 'px' && next !== previous) {
+        state.widthMm = (Number(widthInput.value) / next) * MM_PER_INCH;
+        state.heightMm = (Number(heightInput.value) / next) * MM_PER_INCH;
+      }
+      state.dpi = next;
+      if (state.mode === 'custom') {
+        syncInputs();
+        drawCustomFacts();
+      }
+    }
+
+    function setMode(mode) {
+      state.mode = mode;
+      presetPanel.hidden = mode !== 'preset';
+      customPanel.hidden = mode !== 'custom';
+      modeHint.textContent = mode === 'preset'
+        ? 'Official sizes with a cited source. Matching a size is never a guarantee of acceptance.'
+        : 'Any size you enter. These are your own dimensions, not an official passport standard unless they happen to match one.';
+      pan = { x: 0, y: 0 };
+      if (mode === 'custom' && !seededCustom) {
+        var current = preset();
+        if (current.mm) {
+          state.widthMm = current.mm[0];
+          state.heightMm = current.mm[1];
+          state.ratio = current.mm[0] / current.mm[1];
+        }
+        seededCustom = true;
+      }
+      if (mode === 'custom') { syncInputs(); drawCustomFacts(); }
+      else { drawPresetFacts(); }
+      drawCrop();
+      scheduleSheetPreview();
+      result.hidden = true;
+      say(status, image ? 'Adjust the size, then add it to the export.' : 'Choose a photo to start.');
+    }
+
+    /* ---- Photo list --------------------------------------------------- */
     function renderPhotos() {
       exportList.replaceChildren();
       photos.forEach(function (photo, index) {
-        var thumb = el('img', { 'class': 'media-thumb', alt: '', src: photo.canvas.toDataURL('image/jpeg', 0.7) });
+        var thumbnail;
+        try { thumbnail = photo.canvas.toDataURL('image/jpeg', 0.6); } catch (error) { thumbnail = ''; }
+        var thumb = el('img', { 'class': 'media-thumb', alt: '', src: thumbnail });
         var download = el('button', { type: 'button', text: 'Download', 'aria-label': 'Download ' + photo.name });
-        download.addEventListener('click', function () {
-          toBlob(photo.canvas, 'image/jpeg', 0.94).then(function (blob) { saveBlob(blob, photo.name); });
-        });
+        download.addEventListener('click', function () { saveBlob(photo.blob, photo.name); });
         var remove = el('button', { type: 'button', text: 'Remove', 'aria-label': 'Remove ' + photo.name });
-        remove.addEventListener('click', function () { photos.splice(index, 1); renderPhotos(); });
+        remove.addEventListener('click', function () { photos.splice(index, 1); renderPhotos(); updateButtons(); });
         exportList.appendChild(el('li', {}, [thumb, el('strong', { text: photo.name }), download, remove]));
       });
-      zipButton.disabled = !photos.length;
+      updateButtons();
     }
 
-    country.addEventListener('change', function () {
-      var current = preset();
-      background.value = current.hex || '#ffffff';
-      keyColour.value = current.hex || '#ffffff';
-      pan = { x: 0, y: 0 };
-      drawPresetFacts();
-      drawCrop();
-      result.hidden = true;
-    });
-
-    zoom.querySelector('input[type=range]').addEventListener('input', drawCrop);
-    zoom.querySelector('input[type=number]').addEventListener('input', drawCrop);
-
-    addButton.addEventListener('click', function () {
+    function addCurrent() {
+      var target = activeTarget();
       if (!image) { say(status, 'Choose a photo first.', true); return; }
-      var current = preset();
-      if (!current.mm && !current.px) { say(status, 'This authority does not publish a preset.', true); return; }
-      var photo = buildPhoto();
-      photo.name = current.country.toLowerCase().replace(/[^a-z]+/g, '-') + '-' + (current.mm ? current.mm.join('x') + 'mm' : current.px.join('x') + 'px') + '.jpg';
-      photos.push(photo);
-      renderPhotos();
-      toBlob(photo.canvas, 'image/jpeg', 0.94).then(function (blob) {
-        photo.blob = blob;
-        offer(result, [{
-          blob: blob, name: photo.name, label: current.country + ' — ' + current.doc,
-          detail: photo.width + ' × ' + photo.height + ' px' + (current.mm ? ' · ' + (current.mm[0] / 25.4).toFixed(2) + ' × ' + (current.mm[1] / 25.4).toFixed(2) + ' in' : '') + ' · ' + fmtBytes(blob.size)
-        }]);
+      if (!target.ok) { say(status, target.message, true); return; }
+      if (busy) { return; }
+      busy = true;
+      updateButtons();
+      var label = state.mode === 'custom'
+        ? 'Custom ' + fmtMm(target.mmW) + ' × ' + fmtMm(target.mmH) + ' mm'
+        : target.preset.country + ' — ' + target.preset.doc;
+      say(status, 'Rendering the photo in this browser…');
+      buildPhoto(target).then(function (photo) {
+        photo.name = exportName(target);
+        photo.label = label;
+        photos.push(photo);
+        renderPhotos();
+        var detail = photo.canvas.width + ' × ' + photo.canvas.height + ' px' +
+          (target.mmW ? ' · ' + fmtMm(target.mmW) + ' × ' + fmtMm(target.mmH) + ' mm at ' + Math.round(target.dpi) + ' DPI' : '') +
+          ' · ' + fmtBytes(photo.blob.size) +
+          (photo.dpiEmbedded ? ' · DPI written into the file header' : '');
+        offer(result, [{ blob: photo.blob, name: photo.name, label: label, detail: detail }]);
+        var warning = resolutionWarning(target);
+        say(status, warning || ('Added ' + label + '. It is ready to download.'));
+      }).catch(function (error) {
+        say(status, error.message, true);
+      }).then(function () {
+        busy = false;
+        updateButtons();
       });
-      say(status, 'Added ' + current.doc + '. Generate another preset from the same original if needed.');
-    });
+    }
 
-    zipButton.addEventListener('click', function () {
-      if (!photos.length) { return; }
-      var ready = Promise.all(photos.map(function (photo) {
-        return toBlob(photo.canvas, 'image/jpeg', 0.94).then(function (blob) {
-          return blob.arrayBuffer().then(function (buffer) {
-            return { name: photo.name, data: new Uint8Array(buffer) };
-          });
-        });
-      }));
-      ready.then(function (files) {
-        var zip = zipStore(files);
-        offer(result, [{ blob: zip, name: 'passport-photos.zip', label: files.length + ' photo' + (files.length === 1 ? '' : 's') + ' in a ZIP', detail: fmtBytes(zip.size) }]);
-        say(status, 'ZIP created with ' + files.length + ' file' + (files.length === 1 ? '' : 's') + '.');
-      });
-    });
+    /* ---- Printable sheet ---------------------------------------------- */
+    function sheetPaperMm() {
+      if (sheetPaper.value === 'custom') {
+        var width = Number(paperW.value);
+        var height = Number(paperH.value);
+        if (!(width >= 50 && width <= 420 && height >= 50 && height <= 420)) {
+          return { ok: false, message: 'Custom paper must be between 50 and 420 mm on each side.' };
+        }
+        return { ok: true, mm: [width, height] };
+      }
+      var base = PAPER_MM[sheetPaper.value] || PAPER_MM.a4;
+      return { ok: true, mm: [base[0], base[1]] };
+    }
 
-    sheetButton.addEventListener('click', function () {
-      if (!photos.length) { say(status, 'Add at least one photo size first.', true); return; }
-      var current = preset();
-      if (!current.mm) { say(status, 'Printable sheets need a published physical size, which this preset does not have.', true); return; }
-      var sheet = sheetKind.value === 'a4' ? { width: mmToPx(210), height: mmToPx(297) } : { width: mmToPx(152.4), height: mmToPx(101.6) };
-      var photoWidth = mmToPx(current.mm[0]);
-      var photoHeight = mmToPx(current.mm[1]);
-      var margin = mmToPx(5);
-      var gap = mmToPx(3);
-      var columns = Math.max(1, Math.floor((sheet.width - margin * 2 + gap) / (photoWidth + gap)));
-      var rows = Math.max(1, Math.floor((sheet.height - margin * 2 + gap) / (photoHeight + gap)));
-      var copies = Math.min(Number(sheetCopies.value) || 1, columns * rows);
+    function sheetLayout() {
+      var target = activeTarget();
+      if (!target.ok) { return { ok: false, message: target.message }; }
+      if (!target.mmW || !target.mmH) {
+        return { ok: false, message: 'Printable sheets need a physical size. This preset publishes none, so use Custom size instead.' };
+      }
+      var paper = sheetPaperMm();
+      if (!paper.ok) { return paper; }
+      // A custom paper size already states its width and height, so its
+      // orientation is whatever the user entered. Named papers use the
+      // portrait/landscape switch.
+      var page = paper.mm.slice();
+      if (sheetPaper.value !== 'custom' && sheetOrientation.value === 'landscape') { page = [page[1], page[0]]; }
+      var margin = clamp(Number(sheetMargin.value) || 0, 0, 40);
+      var gapX = clamp(Number(sheetGapX.value) || 0, 0, 30);
+      var gapY = clamp(Number(sheetGapY.value) || 0, 0, 30);
+      var usableW = page[0] - margin * 2;
+      var usableH = page[1] - margin * 2;
+      if (usableW <= 0 || usableH <= 0) {
+        return { ok: false, message: 'The margins leave no printable area on this page.' };
+      }
+      if (usableW < target.mmW || usableH < target.mmH) {
+        return {
+          ok: false,
+          message: 'A ' + fmtMm(target.mmW) + ' × ' + fmtMm(target.mmH) + ' mm photo does not fit on a ' +
+            fmtMm(page[0]) + ' × ' + fmtMm(page[1]) + ' mm page with ' + margin +
+            ' mm margins. Reduce the margins, choose larger paper, or make the photo smaller. The photo is never shrunk to force a fit.'
+        };
+      }
+      var columns = Math.floor((usableW + gapX) / (target.mmW + gapX));
+      var rows = Math.floor((usableH + gapY) / (target.mmH + gapY));
+      if (columns < 1 || rows < 1) {
+        return { ok: false, message: 'The photo and spacing leave no complete cell on the page.' };
+      }
+      var requested = clamp(Math.round(Number(sheetCopies.value) || 1), 1, 60);
+      var fit = columns * rows;
+      return {
+        ok: true, target: target, page: page, margin: margin, gapX: gapX, gapY: gapY,
+        columns: columns, rows: rows, fit: fit, requested: requested, copies: Math.min(requested, fit)
+      };
+    }
+
+    function buildSheetCanvas(layout, dpi) {
+      var pageW = Math.round((layout.page[0] / MM_PER_INCH) * dpi);
+      var pageH = Math.round((layout.page[1] / MM_PER_INCH) * dpi);
+      if (!canvasFits(pageW, pageH)) {
+        throw new Error('That paper size is too large to render at ' + dpi + ' dpi. Choose a smaller page.');
+      }
       var canvas = document.createElement('canvas');
-      canvas.width = sheet.width;
-      canvas.height = sheet.height;
+      canvas.width = pageW;
+      canvas.height = pageH;
       var context = canvas.getContext('2d');
       context.fillStyle = '#ffffff';
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      var startX = (sheet.width - columns * photoWidth - (columns - 1) * gap) / 2;
-      var startY = (sheet.height - rows * photoHeight - (rows - 1) * gap) / 2;
-      // Use the photo generated for this preset, so the sheet cannot print a
-      // different size from the one selected in the form.
-      var chosen = null;
-      photos.forEach(function (photo) { if (photo.preset && photo.preset.id === current.id) { chosen = photo; } });
-      if (!chosen) { chosen = photos[photos.length - 1]; }
-      var source = chosen.canvas;
-      for (var index = 0; index < copies; index += 1) {
-        var column = index % columns;
-        var row = Math.floor(index / columns);
-        var x = startX + column * (photoWidth + gap);
-        var y = startY + row * (photoHeight + gap);
-        context.drawImage(source, x, y, photoWidth, photoHeight);
+      context.fillRect(0, 0, pageW, pageH);
+      var photo = buildCanvas(layout.target);
+      var photoW = (layout.target.mmW / MM_PER_INCH) * dpi;
+      var photoH = (layout.target.mmH / MM_PER_INCH) * dpi;
+      var gapX = (layout.gapX / MM_PER_INCH) * dpi;
+      var gapY = (layout.gapY / MM_PER_INCH) * dpi;
+      var gridW = layout.columns * photoW + (layout.columns - 1) * gapX;
+      var gridH = layout.rows * photoH + (layout.rows - 1) * gapY;
+      var startX = (pageW - gridW) / 2;
+      var startY = (pageH - gridH) / 2;
+      for (var index = 0; index < layout.copies; index += 1) {
+        var column = index % layout.columns;
+        var row = Math.floor(index / layout.columns);
+        var x = startX + column * (photoW + gapX);
+        var y = startY + row * (photoH + gapY);
+        context.drawImage(photo, x, y, photoW, photoH);
         context.save();
         context.strokeStyle = '#c9c5bb';
         context.lineWidth = 1;
         context.setLineDash([8, 6]);
-        context.strokeRect(x - gap / 2, y - gap / 2, photoWidth + gap, photoHeight + gap);
+        context.strokeRect(x - 1, y - 1, photoW + 2, photoH + 2);
         context.restore();
       }
-      var detail = copies + ' cop' + (copies === 1 ? 'y' : 'ies') + ' at ' + current.mm[0] + ' × ' + current.mm[1] + ' mm · ' +
-        Math.round(photoWidth / 300 * 25.4) + ' mm wide · 300 dpi · cut guides shown';
-      if (sheetFormat.value === 'pdf') {
-        toBlob(canvas, 'image/jpeg', 0.94).then(function (blob) {
-          return blob.arrayBuffer().then(function (buffer) {
-            var width = sheetKind.value === 'a4' ? 595.28 : 432;
-            var height = sheetKind.value === 'a4' ? 841.89 : 288;
-            var pdf = buildPdf([{ data: new Uint8Array(buffer), width: canvas.width, height: canvas.height }], {
-              paper: 'custom', size: [width, height], margin: 0, orientation: 'portrait'
-            });
-            offer(result, [{ blob: pdf, name: 'photo-sheet.pdf', label: 'Printable photo sheet', detail: detail + ' · PDF page ' + width.toFixed(1) + ' × ' + height.toFixed(1) + ' pt' }]);
-            say(status, 'Sheet PDF created.');
-          });
-        }).catch(function (error) { say(status, error.message, true); });
-      } else {
-        toBlob(canvas, 'image/png').then(function (blob) {
-          offer(result, [{ blob: blob, name: 'photo-sheet.png', label: 'Printable photo sheet', detail: detail + ' · ' + fmtBytes(blob.size) }]);
-          say(status, 'Sheet PNG created at 300 dpi.');
-        }).catch(function (error) { say(status, error.message, true); });
-      }
-    });
+      return canvas;
+    }
 
-    function loadPresetStage(img) {
+    function renderSheetPreview() {
+      window.clearTimeout(sheetTimer);
+      if (!image) { return; }
+      var layout = sheetLayout();
+      if (!layout.ok) {
+        sheetPreview.replaceChildren();
+        sheetInfo.classList.add('media-warning');
+        sheetInfo.textContent = layout.message;
+        return;
+      }
+      var canvas;
+      try { canvas = buildSheetCanvas(layout, 150); } catch (error) {
+        sheetPreview.replaceChildren();
+        sheetInfo.classList.add('media-warning');
+        sheetInfo.textContent = error.message;
+        return;
+      }
+      sheetInfo.classList.remove('media-warning');
+      var sheetPixels = Math.round((layout.target.mmW / MM_PER_INCH) * SHEET_DPI);
+      var notes = [
+        layout.copies + ' of ' + layout.requested + ' copies placed in a ' + layout.columns + ' × ' + layout.rows + ' grid, each at ' +
+          fmtMm(layout.target.mmW) + ' × ' + fmtMm(layout.target.mmH) + ' mm (' + sheetPixels + ' px wide at ' + SHEET_DPI +
+          ' dpi on the sheet).'
+      ];
+      if (layout.requested > layout.fit) {
+        notes.push('Only ' + layout.fit + ' fit at this size, so the extra copies were left out rather than scaled down.');
+      }
+      if (layout.target.pxW < sheetPixels * 0.98) {
+        notes.push('The exported photo is ' + layout.target.pxW + ' px wide, fewer than the sheet uses, so it may look soft in print.');
+      }
+      sheetInfo.textContent = notes.join(' ');
+      sheetPreview.replaceChildren(canvas);
+    }
+
+    function scheduleSheetPreview() {
+      if (!image) { return; }
+      window.clearTimeout(sheetTimer);
+      sheetTimer = window.setTimeout(renderSheetPreview, 220);
+    }
+
+    function createSheetPdf() {
+      var layout = sheetLayout();
+      if (!layout.ok) {
+        say(status, layout.message, true);
+        sheetInfo.classList.add('media-warning');
+        sheetInfo.textContent = layout.message;
+        return;
+      }
+      if (busy) { return; }
+      busy = true;
+      updateButtons();
+      var canvas;
+      try { canvas = buildSheetCanvas(layout, SHEET_DPI); } catch (error) {
+        busy = false;
+        updateButtons();
+        say(status, error.message, true);
+        return;
+      }
+      toBlob(canvas, 'image/jpeg', 0.95).then(function (blob) {
+        return blob.arrayBuffer().then(function (buffer) {
+          var pageWidthPt = (layout.page[0] / MM_PER_INCH) * 72;
+          var pageHeightPt = (layout.page[1] / MM_PER_INCH) * 72;
+          var pdf = buildPdf([{ data: new Uint8Array(buffer), width: canvas.width, height: canvas.height }], {
+            paper: 'custom', size: [pageWidthPt, pageHeightPt], margin: 0, orientation: 'portrait'
+          });
+          var name = 'photo-sheet-' + fmtMm(layout.page[0]) + 'x' + fmtMm(layout.page[1]) + 'mm.pdf';
+          offer(result, [{
+            blob: pdf, name: name, label: 'Printable photo sheet',
+            detail: layout.copies + ' photos at ' + fmtMm(layout.target.mmW) + ' × ' + fmtMm(layout.target.mmH) + ' mm · ' +
+              layout.page[0].toFixed(1) + ' × ' + layout.page[1].toFixed(1) + ' mm page (' +
+              pageWidthPt.toFixed(1) + ' × ' + pageHeightPt.toFixed(1) + ' pt) · ' + fmtBytes(pdf.size)
+          }]);
+          say(status, 'Sheet PDF created with an exact ' + layout.page[0].toFixed(1) + ' × ' + layout.page[1].toFixed(1) + ' mm page.');
+        });
+      }).catch(function (error) {
+        say(status, error.message, true);
+      }).then(function () {
+        busy = false;
+        updateButtons();
+      });
+    }
+
+    /* ---- Crop stage ---------------------------------------------------- */
+    function loadStage() {
       cropCanvas = el('canvas', { 'class': 'media-canvas', tabindex: '0', 'aria-label': 'Crop frame for the ID photo' });
       cropCanvas.width = 560;
       cropCanvas.height = 560;
       cropContext = cropCanvas.getContext('2d');
       stage.replaceChildren(el('div', { 'class': 'media-canvas-wrap' }, [cropCanvas]));
-      pan = { x: 0, y: 0 };
       drawCrop();
+
+      // Pointer dragging has a keyboard equivalent so the crop can be
+      // positioned without a mouse.
+      cropCanvas.addEventListener('keydown', function (event) {
+        var step = event.shiftKey ? 12 : 3;
+        var moves = {
+          ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step]
+        };
+        var move = moves[event.key];
+        if (!move) { return; }
+        event.preventDefault();
+        pan.x += move[0];
+        pan.y += move[1];
+        drawCrop();
+        scheduleSheetPreview();
+      });
 
       dragCanvas(cropCanvas, {
         start: function (event) {
@@ -1172,20 +1677,168 @@
           };
           return dragState;
         },
-        move: function (event, state) {
-          if (!state) { return; }
+        move: function (event, drag) {
+          if (!drag) { return; }
           var rect = cropCanvas.getBoundingClientRect();
           var point = {
             x: (event.clientX - rect.left) * (cropCanvas.width / rect.width),
             y: (event.clientY - rect.top) * (cropCanvas.height / rect.height)
           };
-          pan.x = state.start.x + (point.x - state.origin.x);
-          pan.y = state.start.y + (point.y - state.origin.y);
+          pan.x = drag.start.x + (point.x - drag.origin.x);
+          pan.y = drag.start.y + (point.y - drag.origin.y);
           drawCrop();
+          scheduleSheetPreview();
         }
       });
     }
 
+    var dragState = null;
+
+    /* ---- Events -------------------------------------------------------- */
+    modeGroup.addEventListener('change', function () {
+      setMode(modeCustom.checked ? 'custom' : 'preset');
+    });
+
+    country.addEventListener('change', function () {
+      var current = preset();
+      background.value = current.hex || '#ffffff';
+      keyColour.value = current.hex || '#ffffff';
+      pan = { x: 0, y: 0 };
+      drawPresetFacts();
+      drawCrop();
+      result.hidden = true;
+    });
+
+    zoom.querySelector('input[type=range]').addEventListener('input', function () { drawCrop(); scheduleSheetPreview(); });
+    zoom.querySelector('input[type=number]').addEventListener('input', function () { drawCrop(); scheduleSheetPreview(); });
+
+    [widthInput, heightInput].forEach(function (input) {
+      input.addEventListener('input', function () {
+        readInputs(input === widthInput ? 'width' : 'height');
+        drawCustomFacts();
+        if (state.mode === 'custom') { ratioNote.textContent = state.locked ? 'Ratio locked at ' + state.ratio.toFixed(3) + ' : 1 (width : height).' : 'Width and height are independent.'; }
+      });
+      input.addEventListener('change', function () {
+        if (state.mode === 'custom') { syncInputs(); drawCustomFacts(); }
+      });
+    });
+
+    unit.addEventListener('change', function () {
+      readInputs(null);
+      state.unit = unit.value;
+      syncInputs();
+      drawCustomFacts();
+    });
+
+    lockToggle.addEventListener('change', function () {
+      state.locked = lockToggle.checked;
+      if (state.locked && state.widthMm > 0 && state.heightMm > 0) {
+        state.ratio = state.widthMm / state.heightMm;
+        syncInputs();
+      }
+      ratioNote.textContent = state.locked
+        ? 'Ratio locked at ' + state.ratio.toFixed(3) + ' : 1 (width : height).'
+        : 'Width and height are independent. Turning the lock on keeps the current ratio.';
+    });
+
+    dpiSelect.addEventListener('change', function () {
+      customDpiField.hidden = dpiSelect.value !== 'custom';
+      applyDpi(dpiSelect.value === 'custom' ? Number(customDpiInput.value) : Number(dpiSelect.value));
+    });
+    customDpiInput.addEventListener('input', function () {
+      if (dpiSelect.value === 'custom') { applyDpi(Number(customDpiInput.value)); }
+    });
+
+    fitSelect.addEventListener('change', function () {
+      state.fit = fitSelect.value;
+      fitWarning.hidden = state.fit !== 'stretch';
+      rotateLeft.disabled = state.fit === 'stretch';
+      rotateRight.disabled = state.fit === 'stretch';
+      if (state.fit === 'stretch') { rotation = 0; }
+      drawCrop();
+      scheduleSheetPreview();
+    });
+
+    rotateLeft.addEventListener('click', function () {
+      if (state.fit === 'stretch') { return; }
+      rotation = (rotation + 270) % 360;
+      pan = { x: 0, y: 0 };
+      drawCrop();
+      scheduleSheetPreview();
+    });
+    rotateRight.addEventListener('click', function () {
+      if (state.fit === 'stretch') { return; }
+      rotation = (rotation + 90) % 360;
+      pan = { x: 0, y: 0 };
+      drawCrop();
+      scheduleSheetPreview();
+    });
+    resetCrop.addEventListener('click', function () {
+      pan = { x: 0, y: 0 };
+      rotation = 0;
+      zoom.setValue(100);
+      drawCrop();
+      scheduleSheetPreview();
+    });
+
+    [background, useBackground].forEach(function (control) {
+      control.addEventListener('input', drawCrop);
+      control.addEventListener('change', drawCrop);
+    });
+    [replaceBackground, keyColour].forEach(function (control) {
+      control.addEventListener('input', function () { drawCrop(); });
+      control.addEventListener('change', function () { drawCrop(); });
+    });
+
+    formatSelect.addEventListener('change', function () {
+      state.format = formatSelect.value;
+      var lossy = state.format !== 'image/png';
+      quality.querySelectorAll('input').forEach(function (input) { input.disabled = !lossy; });
+      qualityNote.textContent = lossy ? 'JPEG and WebP use this quality; PNG is lossless.' : 'PNG is lossless, so the quality slider does not apply.';
+      quality.style.opacity = lossy ? '1' : '.55';
+      if (state.mode === 'custom') { drawCustomFacts(); }
+    });
+
+    quality.querySelector('input[type=range]').addEventListener('input', function () { state.quality = clamp(quality.getValue() / 100, 0.5, 1); });
+    quality.querySelector('input[type=number]').addEventListener('input', function () { state.quality = clamp(quality.getValue() / 100, 0.5, 1); });
+
+    addButton.addEventListener('click', addCurrent);
+    zipButton.addEventListener('click', function () {
+      if (!photos.length || busy) { return; }
+      busy = true;
+      updateButtons();
+      Promise.all(photos.map(function (photo) {
+        return photo.blob.arrayBuffer().then(function (buffer) {
+          return { name: photo.name, data: new Uint8Array(buffer) };
+        });
+      })).then(function (files) {
+        var zip = zipStore(files);
+        offer(result, [{
+          blob: zip, name: 'id-photos.zip',
+          label: files.length + ' photo' + (files.length === 1 ? '' : 's') + ' in a ZIP', detail: fmtBytes(zip.size)
+        }]);
+        say(status, 'ZIP created with ' + files.length + ' file' + (files.length === 1 ? '' : 's') + '.');
+      }).catch(function (error) {
+        say(status, error.message, true);
+      }).then(function () {
+        busy = false;
+        updateButtons();
+      });
+    });
+
+    sheetPaper.addEventListener('change', function () {
+      customPaperFields.hidden = sheetPaper.value !== 'custom';
+      sheetOrientation.disabled = sheetPaper.value === 'custom';
+      scheduleSheetPreview();
+    });
+    sheetOrientation.addEventListener('change', scheduleSheetPreview);
+    [paperW, paperH, sheetMargin, sheetGapX, sheetGapY, sheetCopies].forEach(function (input) {
+      input.addEventListener('input', scheduleSheetPreview);
+      input.addEventListener('change', scheduleSheetPreview);
+    });
+    sheetButton.addEventListener('click', createSheetPdf);
+
+    /* ---- Load a photo -------------------------------------------------- */
     drop(section, 'id-photo-input', {
       label: 'Choose a portrait photo',
       onFiles: function (files) {
@@ -1193,21 +1846,31 @@
           var list = checkImages(files, false);
           loadImage(list[0]).then(function (img) {
             image = img;
-            imageFile = list[0];
             photos = [];
             renderPhotos();
-            loadPresetStage(img);
+            pan = { x: 0, y: 0 };
+            rotation = 0;
+            zoom.setValue(100);
+            loadStage();
             result.hidden = true;
-            say(status, 'Position the face in the frame, then add this size to the export.');
+            var target = activeTarget();
+            var warning = target.ok ? resolutionWarning(target) : '';
+            say(status, warning || 'Position the face in the frame, then add this size to the export.');
+            updateButtons();
+            renderSheetPreview();
           }).catch(function (error) { say(status, error.message, true); });
         } catch (error) { say(status, error.message, true); }
       }
     });
 
+    /* ---- Initial state ------------------------------------------------- */
     drawPresetFacts();
-    if (!PRESETS.some(function (preset) { return preset.id === country.value; })) { country.value = PRESETS[0].id; }
+    if (!PRESETS.some(function (entry) { return entry.id === country.value; })) { country.value = PRESETS[0].id; }
     background.value = preset().hex;
     keyColour.value = preset().hex;
+    quality.style.opacity = '1';
+    if (!webpSupported && state.format === 'image/webp') { state.format = 'image/jpeg'; formatSelect.value = 'image/jpeg'; }
+    updateButtons();
   }
 
   /* ==================================================================

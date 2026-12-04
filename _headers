@@ -5,8 +5,18 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: DENY
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
-  Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none'; connect-src 'self' https://api.frankfurter.dev; script-src 'self' 'unsafe-inline' https://pagead2.googlesyndication.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net; media-src 'self' blob:; font-src 'self' data:; frame-src https://googleads.g.doubleclick.net https://pagead2.googlesyndication.com
+  # No advertising or analytics scripts load in this build, so no third-party
+  # origins are allowed. If advertising is enabled later, add the AdSense
+  # script, image and frame origins here rather than loosening the default.
+  Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none'; connect-src 'self' https://api.frankfurter.dev; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; frame-src 'none'; worker-src 'none'
+
+# HSTS is deliberately not enabled in this file. It is a domain-wide promise
+# that browsers cache for months, so enable it only after the custom domain is
+# live over HTTPS and every subdomain you own also supports HTTPS:
+# Strict-Transport-Security: max-age=31536000; includeSubDomains
 
 # The homepage and its metadata should be revalidated so a deploy is visible
 # immediately. Styles and scripts are versionless, so they get a short cache

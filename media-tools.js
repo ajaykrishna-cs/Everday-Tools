@@ -7,6 +7,15 @@
 
   var MAX_IMAGE_BYTES = 30 * 1024 * 1024;
   var MAX_VIDEO_BYTES = 250 * 1024 * 1024;
+  var MAX_VIDEO_SECONDS = 10 * 60;
+  var MAX_FILE_COUNT = 60;
+  // A decoded image and a canvas both live in memory as raw pixels, so these
+  // caps are about keeping the tab alive on ordinary hardware, not about what
+  // the browser can theoretically allocate.
+  var MAX_IMAGE_EDGE = 14000;
+  var MAX_IMAGE_PIXELS = 64e6;
+  var MAX_CANVAS_EDGE = 8192;
+  var MAX_CANVAS_PIXELS = 40e6;
   var IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
   var VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-matroska', 'video/ogg', 'video/x-m4v'];
   var PAPER = { a4: [595.28, 841.89], letter: [612, 792], legal: [612, 1008] };
@@ -30,7 +39,6 @@
     Object.keys(settings).forEach(function (key) {
       var value = settings[key];
       if (key === 'text') { node.textContent = value; }
-      else if (key === 'html') { node.innerHTML = value; }
       else if (value !== null && value !== undefined && value !== false) { node.setAttribute(key, value === true ? '' : value); }
     });
     (children || []).forEach(function (child) { if (child) { node.appendChild(child); } });
@@ -44,9 +52,22 @@
     return (value / 1024 / 1024).toFixed(2) + ' MB';
   }
 
+  // Download names must never be able to express a path. Browsers strip
+  // directories from the download attribute, but a central sanitiser also
+  // keeps control characters and reserved names out of saved files.
+  function safeFileName(name) {
+    var cleaned = String(name || 'download')
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .replace(/[\\/:*?"<>|]+/g, '-')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^\.+/, '');
+    return cleaned.slice(0, 120) || 'download';
+  }
+
   function saveBlob(blob, name) {
     var url = URL.createObjectURL(blob);
-    var link = el('a', { href: url, download: name });
+    var link = el('a', { href: url, download: safeFileName(name) });
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -71,20 +92,61 @@
     });
   }
 
+  // Content sniffing. The browser decoder is still the real gate, but refusing
+  // a file whose first bytes are not a JPEG, PNG or WebP signature stops
+  // mislabelled content before it reaches any processing code.
+  function imageSignature(bytes) {
+    if (bytes.length >= 3 && bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) { return 'jpeg'; }
+    if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47 &&
+        bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A) { return 'png'; }
+    if (bytes.length >= 12 &&
+        String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) === 'RIFF' &&
+        String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]) === 'WEBP') { return 'webp'; }
+    return '';
+  }
+
   function loadImage(file) {
     return new Promise(function (resolve, reject) {
-      var url = URL.createObjectURL(file);
-      var img = new Image();
-      img.onload = function () { URL.revokeObjectURL(url); resolve(img); };
-      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('“' + file.name + '” could not be decoded as an image.')); };
-      img.src = url;
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error('“' + file.name + '” could not be read.')); };
+      reader.onload = function () {
+        var bytes = new Uint8Array(reader.result || []);
+        if (!imageSignature(bytes)) {
+          reject(new Error('“' + file.name + '” does not contain a JPEG, PNG or WebP signature, so it was refused.'));
+          return;
+        }
+        var url = URL.createObjectURL(file);
+        var img = new Image();
+        img.onload = function () {
+          URL.revokeObjectURL(url);
+          var width = img.naturalWidth;
+          var height = img.naturalHeight;
+          if (!width || !height) { reject(new Error('“' + file.name + '” decoded to an empty image.')); return; }
+          if (width > MAX_IMAGE_EDGE || height > MAX_IMAGE_EDGE || width * height > MAX_IMAGE_PIXELS) {
+            reject(new Error('“' + file.name + '” is ' + width + ' × ' + height + ' (' + (width * height / 1e6).toFixed(1) +
+              ' MP). This browser tool accepts up to ' + (MAX_IMAGE_PIXELS / 1e6) + ' MP and ' + MAX_IMAGE_EDGE + ' px per side; resize the file first.'));
+            return;
+          }
+          resolve(img);
+        };
+        img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('“' + file.name + '” could not be decoded as an image.')); };
+        img.src = url;
+      };
+      reader.readAsArrayBuffer(file.slice(0, 16));
     });
+  }
+
+  function canvasFits(width, height) {
+    var w = Math.round(Number(width));
+    var h = Math.round(Number(height));
+    return w >= 1 && h >= 1 && w <= MAX_CANVAS_EDGE && h <= MAX_CANVAS_EDGE && w * h <= MAX_CANVAS_PIXELS;
   }
 
   function checkImages(files, multiple) {
     var list = Array.prototype.slice.call(files || []);
     if (!list.length) { throw new Error('Choose at least one image.'); }
     if (!multiple) { list = [list[0]]; }
+    if (list.length > MAX_FILE_COUNT) { throw new Error('Add at most ' + MAX_FILE_COUNT + ' images at once, so the browser does not run out of memory.'); }
     list.forEach(function (file) {
       var name = String(file.name || '').toLowerCase();
       // Some browsers and operating systems report an empty MIME type for a
@@ -193,7 +255,7 @@
       'aria-labelledby': id + '-title',
       hidden: ''
     });
-    section.appendChild(el('p', { 'class': 'back', html: '<a href="#home">← All tools</a>' }));
+    section.appendChild(el('p', { 'class': 'back' }, [el('a', { href: '#home', text: '← All tools' })]));
     section.appendChild(el('p', { 'class': 'eyebrow', text: 'Images & Documents' }));
     section.appendChild(el('h1', { id: id + '-title', text: title }));
     section.appendChild(el('p', { 'class': 'tool-desc', text: description }));
@@ -267,6 +329,89 @@
 
   function baseName(name) {
     return String(name || 'image').replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]+/g, '-').slice(0, 60) || 'image';
+  }
+
+  /* ------------------------------------------------------------------
+     Physical print resolution written into the exported file.
+     JPEG: JFIF density fields. PNG: a pHYs chunk. Both are real headers
+     that print software may honour; none are a guarantee.
+     ------------------------------------------------------------------ */
+  function patchJpegDensity(bytes, dpi) {
+    if (bytes.length < 20 || bytes[0] !== 0xFF || bytes[1] !== 0xD8) { return null; }
+    var density = Math.min(65535, Math.max(1, Math.round(dpi)));
+    var index = 2;
+    while (index + 4 < bytes.length) {
+      if (bytes[index] !== 0xFF) { return null; }
+      var marker = bytes[index + 1];
+      if (marker === 0xFF) { index += 1; continue; }
+      if (marker === 0xD8 || marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) { index += 2; continue; }
+      if (marker === 0xDA || marker === 0xD9) { return null; }
+      var size = (bytes[index + 2] << 8) | bytes[index + 3];
+      if (size < 2) { return null; }
+      if (marker === 0xE0 && index + 4 + 14 <= bytes.length) {
+        var start = index + 4;
+        if (String.fromCharCode(bytes[start], bytes[start + 1], bytes[start + 2], bytes[start + 3], bytes[start + 4]) === 'JFIF\u0000') {
+          var out = new Uint8Array(bytes);
+          out[start + 7] = 1;
+          out[start + 8] = density >> 8;
+          out[start + 9] = density & 0xFF;
+          out[start + 10] = density >> 8;
+          out[start + 11] = density & 0xFF;
+          return out;
+        }
+      }
+      index += 2 + size;
+    }
+    return null;
+  }
+
+  function patchPngDensity(bytes, dpi) {
+    if (bytes.length < 33 || bytes[0] !== 0x89 || bytes[1] !== 0x50) { return null; }
+    var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    var perMetre = Math.min(0xFFFFFFFF, Math.max(1, Math.round(dpi / 0.0254)));
+    var index = 8;
+    var insertAt = -1;
+    while (index + 12 <= bytes.length) {
+      var length = view.getUint32(index);
+      var type = String.fromCharCode(bytes[index + 4], bytes[index + 5], bytes[index + 6], bytes[index + 7]);
+      if (index === 8 && type !== 'IHDR') { return null; }
+      if (type === 'pHYs' && length === 9) {
+        var out = new Uint8Array(bytes);
+        var outView = new DataView(out.buffer);
+        outView.setUint32(index + 8, perMetre);
+        outView.setUint32(index + 12, perMetre);
+        out[index + 16] = 1;
+        outView.setUint32(index + 17, crc32(out.subarray(index + 4, index + 17)));
+        return out;
+      }
+      if (index === 8) { insertAt = index + 12 + length; }
+      index += 12 + length;
+    }
+    if (insertAt < 12) { return null; }
+    var chunk = new Uint8Array(21);
+    var chunkView = new DataView(chunk.buffer);
+    chunkView.setUint32(0, 9);
+    chunk[4] = 0x70; chunk[5] = 0x48; chunk[6] = 0x59; chunk[7] = 0x73;
+    chunkView.setUint32(8, perMetre);
+    chunkView.setUint32(12, perMetre);
+    chunk[16] = 1;
+    chunkView.setUint32(17, crc32(chunk.subarray(4, 17)));
+    var merged = new Uint8Array(bytes.length + chunk.length);
+    merged.set(bytes.subarray(0, insertAt), 0);
+    merged.set(chunk, insertAt);
+    merged.set(bytes.subarray(insertAt), insertAt + chunk.length);
+    return merged;
+  }
+
+  function withDpi(blob, type, dpi) {
+    if (!(dpi > 0) || !isFinite(dpi)) { return Promise.resolve({ blob: blob, embedded: false }); }
+    if (type !== 'image/jpeg' && type !== 'image/png') { return Promise.resolve({ blob: blob, embedded: false }); }
+    return blob.arrayBuffer().then(function (buffer) {
+      var bytes = new Uint8Array(buffer);
+      var patched = type === 'image/jpeg' ? patchJpegDensity(bytes, dpi) : patchPngDensity(bytes, dpi);
+      if (!patched) { return { blob: blob, embedded: false }; }
+      return { blob: new Blob([patched], { type: type }), embedded: true };
+    }).catch(function () { return { blob: blob, embedded: false }; });
   }
 
   /* ------------------------------------------------------------------
@@ -880,6 +1025,10 @@
         return measureDuration(video);
       }).then(function (duration) {
         if (!duration) { throw new Error('This browser cannot read the length of that video, so it cannot be re-recorded reliably.'); }
+        if (duration > MAX_VIDEO_SECONDS) {
+          throw new Error('That video is ' + Math.round(duration / 60) + ' minutes long. Local re-encoding is limited to ' +
+            (MAX_VIDEO_SECONDS / 60) + ' minutes so the tab does not run out of memory.');
+        }
         return waitFor(video, 'canplay').then(function () { return duration; });
       }).then(function (duration) {
         var requested = Number(resolution.value) || 0;
@@ -1050,6 +1199,11 @@
       if (!source) { say(status, 'Choose an image first.', true); return; }
       var targetWidth = Math.max(1, Math.round(Number(width.value) || source.naturalWidth));
       var targetHeight = Math.max(1, Math.round(Number(height.value) || source.naturalHeight));
+      if (!canvasFits(targetWidth, targetHeight)) {
+        say(status, 'That output size is too large for a browser canvas. Use at most ' + MAX_CANVAS_EDGE +
+          ' px per side and ' + (MAX_CANVAS_PIXELS / 1e6) + ' megapixels in total.', true);
+        return;
+      }
       var canvas = document.createElement('canvas');
       canvas.width = targetWidth;
       canvas.height = targetHeight;
@@ -1171,7 +1325,7 @@
       ['remove-metadata', 'Remove Photo Metadata', 'See the hidden EXIF, then export a clean copy.', 'exif metadata gps camera privacy strip remove'],
       ['blur-sensitive', 'Blur Sensitive Details', 'Blur, pixelate or black out faces and documents.', 'blur pixelate redact face licence plate address privacy'],
       ['screenshot-cleaner', 'Screenshot Cleaner', 'Crop clutter, add padding, borders and a canvas.', 'screenshot padding background border rounded crop mockup'],
-      ['id-photo-maker', 'Passport / ID Photo Maker', 'Verified country sizes, sheets and ZIP export.', 'passport id visa photo size sheet a4 print country'],
+      ['id-photo-maker', 'Passport / ID Photo Maker', 'Verified country sizes, custom dimensions, DPI and print sheets.', 'passport id visa photo size custom mm cm inch dpi sheet a4 print country'],
       ['comparison-maker', 'Before-and-After Maker', 'Swipe, side-by-side, aligned and labelled.', 'before after compare swipe side by side progress labels'],
       ['document-scanner', 'Document Scanner', 'Correct corners, clean the page, export a PDF.', 'scan document scan pdf perspective corners grayscale receipt']
     ];
@@ -1203,7 +1357,8 @@
     checkImages: checkImages, drop: drop, toolView: toolView, resultBox: resultBox, offer: offer,
     facts: facts, toCanvas: toCanvas, buildPdf: buildPdf, zipStore: zipStore, select: select,
     field: field, numberInput: numberInput, colorInput: colorInput, sliderPair: sliderPair,
-    baseName: baseName, extensionFor: extensionFor
+    baseName: baseName, extensionFor: extensionFor, canvasFits: canvasFits, withDpi: withDpi,
+    safeFileName: safeFileName, MAX_CANVAS_EDGE: MAX_CANVAS_EDGE, MAX_CANVAS_PIXELS: MAX_CANVAS_PIXELS
   };
 
   window.initMediaTools = function () {
