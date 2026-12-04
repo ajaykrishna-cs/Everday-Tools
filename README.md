@@ -80,22 +80,6 @@ Processing behavior and external requests may vary by tool. Refer to the website
 
 No frontend framework or complex build system is required for the current architecture.
 
-## 🚀 Run Locally
-
-1. Clone the repository:
-
-   ```bash
-   git clone YOUR_GITHUB_REPOSITORY_URL
-   ```
-
-2. Open the project folder:
-
-   ```bash
-   cd quick-everything
-   ```
-
-3. Open `index.html` in your browser, or use the VS Code Live Server extension.
-
 ## 🌍 Deployment
 
 Everyday Tools can be deployed using static website hosting platforms such as Netlify.
