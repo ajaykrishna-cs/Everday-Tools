@@ -4,7 +4,7 @@
 
 Everyday Tools is a collection of useful, free online utilities designed to make everyday tasks faster and easier. From calculations and conversions to image editing and document processing, everything is accessible in one clean, easy-to-use website.
 
-🌐 **Website:** Add your live website URL here
+🌐 **Website:** everday-tools.netlify.app
 
 ## ✨ Features
 
